@@ -347,6 +347,12 @@ async def run_chat_tools_router(
         return None
     if looks_like_moy_arbitr_command(user_message):
         return None
+    # «Удали/перенеси все документы за …» must hit the heuristic refusal. A tool
+    # call here would delete the folder or move every file and drop the limiter.
+    from .bulk_scope_qualifier import looks_like_bulk_mutation_with_za_scope
+
+    if looks_like_bulk_mutation_with_za_scope(user_message):
+        return None
 
     system = _router_system_prompt(db, conversation)
     _content, tool_calls = await llm_chat_with_tool_choice(
