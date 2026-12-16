@@ -42,7 +42,9 @@ from .ai_service import (
     parse_case_tag_update,
     parse_hearing_note,
 )
+from .bulk_scope_qualifier import bulk_za_scope_block_message, leftover_za_scope
 from .case_number import arbitr_case_number_lookup_keys, normalize_arbitr_case_number
+from .document_id_parse import keep_explicit_delete_hints, parse_document_ids_for_delete_command
 from .court_kad_search import (
     apply_active_case_number_to_kad_request,
     apply_folder_documents_case_numbers_to_kad_request,
@@ -1876,25 +1878,6 @@ def _extract_delete_target_phrases(text: str) -> list[str]:
     return out
 
 
-def parse_document_ids_for_delete_command(text: str) -> list[int]:
-    raw = text or ""
-    ids = [int(x) for x in re.findall(r"\[(\d+)\]", raw)]
-    ids.extend(int(x) for x in re.findall(r"(?i)\bdoc[.:]?\s*(\d+)\b", raw))
-    if ids:
-        return sorted(set(ids))
-    m = re.search(
-        r"(?:документы?|файлы?)(?:\s+(?:с\s+)?id|\s+№|\s+#)?\s*[:.]?\s*([\d\s,;и]+)",
-        text or "",
-        flags=re.IGNORECASE,
-    )
-    if m:
-        return sorted({int(x) for x in re.findall(r"\d+", m.group(1))})
-    m2 = re.search(r"(?:документ|файл)\s*(?:№|#)?\s*(\d+)\b", text or "", flags=re.IGNORECASE)
-    if m2:
-        return [int(m2.group(1))]
-    return []
-
-
 def extract_document_ids_from_latest_assistant_message(db: Session, conversation: Conversation) -> list[int]:
     """Id вида [213] из последнего ответа ассистента (поиск, список файлов) — для «удали этот документ»."""
     m = (
@@ -2057,6 +2040,9 @@ def handle_delete_documents_chat(
             "каждый файл",
         )
     )
+    scope = leftover_za_scope(text) if wants_all else None
+    if scope:
+        return bulk_za_scope_block_message(scope), fallback_case
 
     case: Case | None = find_first_case_by_arbitr_numbers_in_text(db, text)
     if not case and wants_all:
@@ -2082,7 +2068,7 @@ def handle_delete_documents_chat(
             case,
         )
 
-    hints = _extract_delete_target_phrases(text)
+    hints = keep_explicit_delete_hints(text, _extract_delete_target_phrases(text))
     if hints:
         docs = _collect_documents_matching_delete_hints(db, hints)
         if not docs:
@@ -5293,6 +5279,14 @@ async def assistant_ingest_text(
         return await finalize_reply(case=case_for_reply, reply_text=reply_text, mode="documents-bulk-move-recent-archive")
 
     if looks_like_move_all_from_active_case_to_folder(text):
+        scope = leftover_za_scope(text)
+        if scope:
+            active_case = conversation.active_case or get_or_create_unsorted_case(db)
+            return await finalize_reply(
+                case=active_case,
+                reply_text=bulk_za_scope_block_message(scope),
+                mode="documents-bulk-move-scope-blocked",
+            )
         title = parse_collect_folder_title(text)
         if not title:
             title = parse_case_title_from_folder_request(text)
