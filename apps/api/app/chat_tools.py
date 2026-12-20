@@ -347,6 +347,10 @@ async def run_chat_tools_router(
         return None
     if looks_like_moy_arbitr_command(user_message):
         return None
+    from .destructive_chat_howto import looks_like_howto_or_question_destructive_chat
+
+    if looks_like_howto_or_question_destructive_chat(user_message):
+        return None
 
     system = _router_system_prompt(db, conversation)
     _content, tool_calls = await llm_chat_with_tool_choice(

@@ -134,8 +134,11 @@ def _heuristic_only_from_text(text: str) -> bool:
 
 def looks_like_cross_folder_duplicate_cleanup_request(text: str) -> bool:
     """Убрать лишние копии одного имени файла в разных папках."""
+    from .destructive_chat_howto import looks_like_howto_or_question_destructive_chat
     from .main import looks_like_delete_case_folder_request
 
+    if looks_like_howto_or_question_destructive_chat(text):
+        return False
     t = (text or "").lower()
     dup = any(
         k in t
