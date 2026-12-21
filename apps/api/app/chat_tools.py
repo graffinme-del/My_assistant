@@ -347,6 +347,11 @@ async def run_chat_tools_router(
         return None
     if looks_like_moy_arbitr_command(user_message):
         return None
+    from .destructive_chat_command_verbs import looks_like_noncommand_delete_narrative
+
+    # «я удалил документ 214» must not reach a delete tool call.
+    if looks_like_noncommand_delete_narrative(user_message):
+        return None
 
     system = _router_system_prompt(db, conversation)
     _content, tool_calls = await llm_chat_with_tool_choice(

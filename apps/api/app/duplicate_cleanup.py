@@ -152,11 +152,11 @@ def looks_like_cross_folder_duplicate_cleanup_request(text: str) -> bool:
             "повторяющ",
         )
     )
-    action = any(
+    from .destructive_chat_command_verbs import has_delete_command_verb
+
+    action = has_delete_command_verb(text) or any(
         k in t
         for k in (
-            "удали",
-            "убери",
             "почисти",
             "оставь од",
             "один экземпляр",
@@ -275,6 +275,11 @@ async def handle_cross_folder_duplicate_cleanup_chat(db: Session, text: str) -> 
 
     t = (text or "").lower()
     unsorted_case = get_or_create_unsorted_case(db)
+    from .destructive_chat_command_verbs import has_delete_command_verb
+
+    execute_now = has_delete_command_verb(text) or any(
+        k in t for k in ("почисти", "выполни удаление", "да, удали")
+    )
     dry_run = (
         any(
             k in t
@@ -288,8 +293,8 @@ async def handle_cross_folder_duplicate_cleanup_chat(db: Session, text: str) -> 
                 "что удалится",
             )
         )
-        and not any(k in t for k in ("удали", "убери", "почисти", "выполни удаление", "да, удали"))
-    ) or ("покажи" in t and not any(k in t for k in ("удали", "убери", "почисти")))
+        and not execute_now
+    ) or ("покажи" in t and not execute_now)
 
     prefer = folder_preference_hint_from_text(text)
     heuristic_only = _heuristic_only_from_text(text)
