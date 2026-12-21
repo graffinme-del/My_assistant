@@ -88,6 +88,7 @@ from .participant_learning import (
 )
 from .ru_date_range import describe_calendar_period_ru, parse_calendar_period_ru
 from .db import Base, engine, get_db
+from .destructive_chat_command_verbs import has_delete_command_verb
 from .duplicate_cleanup import (
     handle_cross_folder_duplicate_cleanup_chat,
     looks_like_cross_folder_duplicate_cleanup_request,
@@ -1052,9 +1053,7 @@ def extract_saved_message_body_for_case(text: str) -> str:
 def looks_like_delete_documents_command(text: str) -> bool:
     """Удаление файлов из приложения (не путать с «удали задачи КАД»). Русский + English delete/remove."""
     t = (text or "").lower()
-    has_del_ru = any(k in t for k in ("удали", "удалить", "стереть", "убери", "убрать"))
-    has_del_en = bool(re.search(r"\b(delete|deletes|deleted|remove|removes|erase)\b", t, flags=re.IGNORECASE))
-    if not has_del_ru and not has_del_en:
+    if not has_delete_command_verb(text):
         return False
     if "задач" in t and "документ" not in t and "файл" not in t and "pdf" not in t and "document" not in t:
         return False
@@ -4114,7 +4113,7 @@ def might_be_delete_case_folder_llm(text: str) -> bool:
         return False
     if any(x in t for x in ("не удали", "не удаляй", "не убирай", "не удалить")):
         return False
-    if not any(k in t for k in ("удали", "удалить", "убери", "убрать")):
+    if not has_delete_command_verb(text):
         return False
     if any(k in t for k in ("документ", "файл", "pdf", "вложен", "attachment")):
         return False
