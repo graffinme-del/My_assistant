@@ -88,6 +88,7 @@ from .participant_learning import (
 )
 from .ru_date_range import describe_calendar_period_ru, parse_calendar_period_ru
 from .db import Base, engine, get_db
+from .destructive_chat_reported import looks_like_reported_or_planned_destructive_chat
 from .duplicate_cleanup import (
     handle_cross_folder_duplicate_cleanup_chat,
     looks_like_cross_folder_duplicate_cleanup_request,
@@ -947,6 +948,8 @@ def looks_like_unsorted_tag_suggestion_request(text: str) -> bool:
 
 
 def looks_like_reclassify_unsorted_request(text: str) -> bool:
+    if looks_like_reported_or_planned_destructive_chat(text):
+        return False
     t = text.lower()
     if "автосорт" in t and ("неразобран" in t or "unsorted" in t):
         return True
@@ -956,6 +959,8 @@ def looks_like_reclassify_unsorted_request(text: str) -> bool:
 
 
 def looks_like_manual_move_request(text: str) -> bool:
+    if looks_like_reported_or_planned_destructive_chat(text):
+        return False
     t = text.lower()
     return any(k in t for k in ["перенеси", "перемести", "привяжи"]) and "дело" in t and any(
         k in t for k in ["документ", "файл", "["]
@@ -963,6 +968,8 @@ def looks_like_manual_move_request(text: str) -> bool:
 
 
 def looks_like_bulk_folder_by_keywords_request(text: str) -> bool:
+    if looks_like_reported_or_planned_destructive_chat(text):
+        return False
     t = text.lower()
     if (
         any(k in t for k in ("перенеси", "перемести", "отправь"))
@@ -1051,6 +1058,8 @@ def extract_saved_message_body_for_case(text: str) -> str:
 
 def looks_like_delete_documents_command(text: str) -> bool:
     """Удаление файлов из приложения (не путать с «удали задачи КАД»). Русский + English delete/remove."""
+    if looks_like_reported_or_planned_destructive_chat(text):
+        return False
     t = (text or "").lower()
     has_del_ru = any(k in t for k in ("удали", "удалить", "стереть", "убери", "убрать"))
     has_del_en = bool(re.search(r"\b(delete|deletes|deleted|remove|removes|erase)\b", t, flags=re.IGNORECASE))
@@ -1114,6 +1123,8 @@ def looks_like_show_documents_in_folder_only(text: str) -> bool:
 
 def looks_like_move_all_from_active_case_to_folder(text: str) -> bool:
     """«Собери все документы в папку …», «в отдельную папку», без «Создай папку … содержащие:»."""
+    if looks_like_reported_or_planned_destructive_chat(text):
+        return False
     if looks_like_save_message_to_case_request(text):
         return False
     if looks_like_show_documents_in_folder_only(text):
@@ -1158,6 +1169,8 @@ def looks_like_current_archive_reference(text: str) -> bool:
 
 
 def looks_like_bulk_folder_from_current_archive_request(text: str) -> bool:
+    if looks_like_reported_or_planned_destructive_chat(text):
+        return False
     t = text.lower()
     return any(k in t for k in ["создай папк", "создай папку", "создай дело", "собери в одну папку"]) and any(
         k in t
@@ -1191,6 +1204,8 @@ def looks_like_followup_current_archive_confirmation(text: str) -> bool:
 
 
 def looks_like_pending_move_confirmation(text: str) -> bool:
+    if looks_like_reported_or_planned_destructive_chat(text):
+        return False
     t = text.lower()
     return any(k in t for k in ["да, перенеси", "перенеси все", "подтверждаю", "ок, перенеси", "да перенеси"])
 
@@ -1228,6 +1243,8 @@ def looks_like_semantic_workspace_clusters_request(text: str) -> bool:
 
 
 def looks_like_semantic_plan_confirm(text: str) -> bool:
+    if looks_like_reported_or_planned_destructive_chat(text):
+        return False
     t = (text or "").lower()
     if not any(x in t for x in ("смысл", "по сути")):
         return False
@@ -3889,6 +3906,8 @@ def parse_merge_case_hints(text: str) -> list[str]:
 
 
 def looks_like_merge_cases_request(text: str) -> bool:
+    if looks_like_reported_or_planned_destructive_chat(text):
+        return False
     t = (text or "").lower()
     if not re.search(r"\b(?:объедини|соедини|слей|смержи)\b", t):
         return False
@@ -3951,6 +3970,8 @@ def handle_merge_cases_chat(db: Session, text: str) -> tuple[str, Case | None]:
 
 def looks_like_merge_duplicate_folders_request(text: str) -> bool:
     """Объединить папки автоматически, если в них дублируются одни и те же имена файлов."""
+    if looks_like_reported_or_planned_destructive_chat(text):
+        return False
     t = (text or "").lower()
     if not re.search(r"\b(?:объедини|соедини|слей|смержи)\b", t):
         return False
@@ -4065,6 +4086,8 @@ def handle_merge_cases_linked_by_duplicate_filenames(db: Session) -> tuple[str, 
 
 def looks_like_delete_all_empty_folders(text: str) -> bool:
     """Удалить все дела/папки, в которых нет ни одного документа (пустые карточки)."""
+    if looks_like_reported_or_planned_destructive_chat(text):
+        return False
     t = (text or "").lower()
     if not re.search(r"\b(?:удали|удалить|убери|убрать|очисти)\b", t):
         return False
@@ -4094,6 +4117,8 @@ def looks_like_delete_all_empty_folders(text: str) -> bool:
 
 
 def looks_like_delete_case_folder_request(text: str) -> bool:
+    if looks_like_reported_or_planned_destructive_chat(text):
+        return False
     t = (text or "").lower()
     if looks_like_delete_all_empty_folders(text):
         return False
@@ -4109,6 +4134,8 @@ def looks_like_delete_case_folder_request(text: str) -> bool:
 
 def might_be_delete_case_folder_llm(text: str) -> bool:
     """Слабая эвристика: возможно, речь об удалении папки — тогда добираем смысл через LLM."""
+    if looks_like_reported_or_planned_destructive_chat(text):
+        return False
     t = (text or "").lower()
     if looks_like_delete_all_empty_folders(text):
         return False
