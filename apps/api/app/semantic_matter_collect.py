@@ -367,6 +367,10 @@ def _execute_semantic_moves(db: Session, target: Case, docs: list[Document]) -> 
 
 def looks_like_semantic_matter_collect_request(text: str) -> bool:
     """Перенос по смыслу/контексту во целевую папку со всех остальных."""
+    from .destructive_chat_reported import looks_like_reported_or_planned_destructive_chat
+
+    if looks_like_reported_or_planned_destructive_chat(text):
+        return False
     t = (text or "").lower()
     triggers = (
         "отсортируй",
