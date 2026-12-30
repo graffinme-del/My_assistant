@@ -9,6 +9,13 @@ from uuid import uuid4
 import tempfile
 import zipfile
 
+from .ingest_duplicate import (
+    documents_match_as_duplicate,
+    normalize_extracted_text_key,
+    normalize_filename_key,
+    sha256_file,
+)
+
 from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Query, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
@@ -377,9 +384,7 @@ def resolve_case_for_conversation(
 
 
 def normalize_document_signature(filename: str, extracted_text: str) -> tuple[str, str]:
-    norm_name = re.sub(r"\s+", " ", filename.strip().lower())
-    norm_text = re.sub(r"\s+", " ", (extracted_text or "").strip().lower())[:4000]
-    return norm_name, norm_text
+    return normalize_filename_key(filename), normalize_extracted_text_key(extracted_text)
 
 
 def find_duplicate_document(
@@ -388,12 +393,24 @@ def find_duplicate_document(
     case_id: int,
     filename: str,
     extracted_text: str,
+    new_file_path: Path | None = None,
 ) -> Document | None:
-    norm_name, norm_text = normalize_document_signature(filename, extracted_text)
+    incoming_text_key = normalize_document_signature(filename, extracted_text)[1]
+    incoming_sha256 = sha256_file(new_file_path) if not incoming_text_key else None
     docs = db.query(Document).filter(Document.case_id == case_id).all()
     for doc in docs:
-        doc_name, doc_text = normalize_document_signature(doc.filename, doc.extracted_text or "")
-        if doc_name == norm_name and doc_text == norm_text:
+        existing_text_key = normalize_document_signature(doc.filename, doc.extracted_text or "")[1]
+        existing_sha256 = None
+        if not incoming_text_key and not existing_text_key:
+            existing_sha256 = sha256_file(local_storage_path(doc))
+        if documents_match_as_duplicate(
+            existing_filename=doc.filename,
+            existing_text=doc.extracted_text or "",
+            existing_sha256=existing_sha256,
+            incoming_filename=filename,
+            incoming_text=extracted_text,
+            incoming_sha256=incoming_sha256,
+        ):
             return doc
     return None
 
@@ -2324,6 +2341,7 @@ async def ingest_document(
         case_id=matched_case.id,
         filename=safe_name,
         extracted_text=extracted_text,
+        new_file_path=dst,
     )
     if duplicate:
         return DocumentIngestOut(
@@ -2550,6 +2568,7 @@ async def bulk_ingest(
                     case_id=matched_case.id,
                     filename=original_name,
                     extracted_text=extracted_text,
+                    new_file_path=extracted_path,
                 )
                 if duplicate:
                     skipped_files += 1
