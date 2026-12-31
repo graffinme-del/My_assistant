@@ -175,7 +175,9 @@ def resolve_optional_source_case_only(
 
     raw_num = extract_move_source_case_number(text or "")
     if raw_num:
-        src = db.query(Case).filter(Case.case_number == raw_num).first()
+        from .main import find_case_by_arbitr_number
+
+        src = find_case_by_arbitr_number(db, raw_num)
         if src and src.id != target.id:
             return src
     return None

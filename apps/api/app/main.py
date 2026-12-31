@@ -42,7 +42,11 @@ from .ai_service import (
     parse_case_tag_update,
     parse_hearing_note,
 )
-from .case_number import arbitr_case_number_lookup_keys, normalize_arbitr_case_number
+from .case_number import (
+    arbitr_case_number_lookup_keys,
+    canonicalize_stored_case_number,
+    normalize_arbitr_case_number,
+)
 from .court_kad_search import (
     apply_active_case_number_to_kad_request,
     apply_folder_documents_case_numbers_to_kad_request,
@@ -280,15 +284,13 @@ def resolve_case_for_chat(
 ) -> Case:
     cases = db.query(Case).all()
     if preferred_case_number:
-        normalized_case_number = normalize_arbitr_case_number(preferred_case_number)
-        case = db.query(Case).filter(Case.case_number == normalized_case_number).first()
+        case = find_case_by_arbitr_number(db, preferred_case_number)
         if case:
             return case
 
     extracted_case_number = extract_case_number(text)
     if extracted_case_number:
-        normalized_case_number = normalize_arbitr_case_number(extracted_case_number)
-        case = db.query(Case).filter(Case.case_number == normalized_case_number).first()
+        case = find_case_by_arbitr_number(db, extracted_case_number)
         if case:
             return case
 
@@ -336,7 +338,7 @@ def resolve_move_source_case_from_text(db: Session, text: str) -> Case | None:
     num = extract_move_source_case_number(text)
     if not num:
         return None
-    return db.query(Case).filter(Case.case_number == num).first()
+    return find_case_by_arbitr_number(db, num)
 
 
 def local_storage_path(doc: Document) -> Path | None:
@@ -564,7 +566,7 @@ def handle_local_folder_document_count_chat(
     if not target and not hint and preferred_case_number:
         cn = normalize_arbitr_case_number(preferred_case_number)
         if cn:
-            target = db.query(Case).filter(Case.case_number == cn).first()
+            target = find_case_by_arbitr_number(db, preferred_case_number)
     if not target:
         ac = conversation.active_case
         if ac:
@@ -1455,7 +1457,15 @@ async def ai_status(_: str = Depends(require_user)) -> dict[str, str | bool]:
 def create_case(
     payload: CaseCreate, db: Session = Depends(get_db), _: str = Depends(require_user)
 ) -> Case:
-    case = Case(**payload.model_dump())
+    data = payload.model_dump()
+    data["case_number"] = canonicalize_stored_case_number(str(data.get("case_number") or ""))
+    existing = find_case_by_arbitr_number(db, data["case_number"])
+    if existing:
+        raise HTTPException(
+            status_code=409,
+            detail=f"Дело с номером {existing.case_number} уже есть (id={existing.id}).",
+        )
+    case = Case(**data)
     db.add(case)
     db.commit()
     db.refresh(case)
@@ -2183,8 +2193,7 @@ async def ingest_document(
         if llm_category:
             category = llm_category
         if not matched_case and llm_case_number:
-            ln = normalize_arbitr_case_number(llm_case_number)
-            matched_case = db.query(Case).filter(Case.case_number == ln).first()
+            matched_case = find_case_by_arbitr_number(db, llm_case_number)
             if not matched_case:
                 matched_case = db.query(Case).filter(Case.case_number == llm_case_number).first()
         if matched_case and case_confidence < 0.99:
@@ -2264,9 +2273,7 @@ async def ingest_document(
                         conf_llm = float(llm_pick.get("confidence", 0.0) or 0.0)
                         if cn_raw and conf_llm >= 0.68:
                             cn = normalize_arbitr_case_number(cn_raw.replace(" ", ""))
-                            row = db.query(Case).filter(Case.case_number == cn).first()
-                            if not row:
-                                row = db.query(Case).filter(Case.case_number == cn_raw).first()
+                            row = find_case_by_arbitr_number(db, cn) or find_case_by_arbitr_number(db, cn_raw)
                             if row and row in multi:
                                 matched_case = row
                                 case_confidence = max(case_confidence, conf_llm)
@@ -2300,9 +2307,7 @@ async def ingest_document(
                             conf_llm = float(llm_w.get("confidence", 0.0) or 0.0)
                             if cn_raw and conf_llm >= 0.72:
                                 cn = normalize_arbitr_case_number(cn_raw.replace(" ", ""))
-                                row = db.query(Case).filter(Case.case_number == cn).first()
-                                if not row:
-                                    row = db.query(Case).filter(Case.case_number == cn_raw).first()
+                                row = find_case_by_arbitr_number(db, cn) or find_case_by_arbitr_number(db, cn_raw)
                                 if row and row in wide:
                                     matched_case = row
                                     case_confidence = max(case_confidence, conf_llm)
@@ -2416,9 +2421,8 @@ async def bulk_ingest(
 
     preferred_case_id = None
     if preferred_case_number:
-        normalized = normalize_arbitr_case_number(preferred_case_number)
-        preferred_case_id = db.query(Case).filter(Case.case_number == normalized).first()
-        preferred_case_id = preferred_case_id.id if preferred_case_id else None
+        preferred_case = find_case_by_arbitr_number(db, preferred_case_number)
+        preferred_case_id = preferred_case.id if preferred_case else None
 
     safe_name = f"{uuid4().hex}-{zip_file.filename}"
     dst = STORAGE_ROOT / safe_name
@@ -2707,7 +2711,7 @@ def internal_ensure_case_for_number(
     if user_role != "owner":
         raise HTTPException(status_code=403, detail="Owner token required")
     normalized = normalize_arbitr_case_number(case_number)
-    case = db.query(Case).filter(Case.case_number == normalized).first()
+    case = find_case_by_arbitr_number(db, case_number)
     if not case:
         case = Case(
             title=f"Дело {normalized}",
@@ -2907,8 +2911,7 @@ async def assistant_summary_from_text(
 ) -> AssistantSummaryOut:
     extracted_case_number = payload.preferred_case_number or extract_case_number(payload.text)
     if extracted_case_number:
-        normalized_case_number = extracted_case_number.replace(" ", "").replace("\n", "")
-        case = db.query(Case).filter(Case.case_number == normalized_case_number).first()
+        case = find_case_by_arbitr_number(db, extracted_case_number)
     else:
         case = db.query(Case).order_by(Case.updated_at.desc()).first()
     if not case:
@@ -3407,8 +3410,7 @@ def handle_rename_case_chat(db: Session, text: str) -> tuple[str, Case | None]:
     case: Case | None = None
     extracted = extract_case_number(old_hint)
     if extracted:
-        norm = normalize_arbitr_case_number(extracted)
-        case = db.query(Case).filter(Case.case_number == norm).first()
+        case = find_case_by_arbitr_number(db, extracted)
     if not case:
         case = find_case_by_hint(cases, old_hint, db=db)
     if not case:
@@ -3911,8 +3913,7 @@ def handle_merge_cases_chat(db: Session, text: str) -> tuple[str, Case | None]:
         case: Case | None = None
         ext = extract_case_number(h)
         if ext:
-            norm = normalize_arbitr_case_number(ext)
-            case = db.query(Case).filter(Case.case_number == norm).first()
+            case = find_case_by_arbitr_number(db, ext)
         if not case:
             case = find_case_by_hint(all_cases, h, db=db)
         if not case:
@@ -4187,8 +4188,7 @@ def handle_delete_case_folder_chat(
     case: Case | None = None
     ext = extract_case_number(hint)
     if ext:
-        norm = normalize_arbitr_case_number(ext)
-        case = db.query(Case).filter(Case.case_number == norm).first()
+        case = find_case_by_arbitr_number(db, ext)
     if not case:
         case = find_case_by_hint(all_cases, hint, db=db)
     if not case:
@@ -5441,8 +5441,10 @@ async def assistant_ingest_text(
     extracted_case_number = payload.preferred_case_number or extract_case_number(text)
     created_case = False
     if extracted_case_number:
-        normalized_case_number = extracted_case_number.replace(" ", "").replace("\n", "")
-        case = db.query(Case).filter(Case.case_number == normalized_case_number).first()
+        normalized_case_number = canonicalize_stored_case_number(
+            extracted_case_number.replace(" ", "").replace("\n", "")
+        )
+        case = find_case_by_arbitr_number(db, extracted_case_number)
         if not case:
             if not payload.allow_case_create:
                 raise HTTPException(status_code=404, detail="Дело с таким номером не найдено.")

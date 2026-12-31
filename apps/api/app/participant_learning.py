@@ -337,9 +337,9 @@ def handle_remember_participant_chat(db: Session, text: str) -> str | None:
     from .case_number import normalize_arbitr_case_number
 
     cn = normalize_arbitr_case_number(cn_raw.replace(" ", ""))
-    case = db.query(Case).filter(Case.case_number == cn).first() or db.query(Case).filter(
-        Case.case_number == cn_raw
-    ).first()
+    from .main import find_case_by_arbitr_number
+
+    case = find_case_by_arbitr_number(db, cn) or find_case_by_arbitr_number(db, cn_raw)
     if not case:
         return (
             f"Дело с номером {cn} не найдено. Создайте папку дела или подтяните карточку из КАД, затем повторите команду."
