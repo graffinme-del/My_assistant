@@ -156,8 +156,9 @@ def append_finished_job_report_to_chat(db: Session, job: CourtSyncJob) -> None:
     qt = (job.query_type or "").strip()
     qv = (job.query_value or "").strip()
     if case_obj is None and qv and qt in ("case_number", "moy_arbitr_case_number"):
-        nn = normalize_arbitr_case_number(qv)
-        case_obj = db.query(Case).filter(Case.case_number == nn).first()
+        from .main import find_case_by_arbitr_number
+
+        case_obj = find_case_by_arbitr_number(db, qv)
 
     st_label = _STATUS_RU.get(job.status, job.status)
     tail = (job.report_text or "").strip() or "(текст отчёта пуст)"
