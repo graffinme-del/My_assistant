@@ -260,10 +260,19 @@ def template_participant_clarification_message(filename: str, fio: str, candidat
     )
 
 
+def _participant_fio_parts(value: str) -> list[str]:
+    return [p for p in re.split(r"\s+", (value or "").strip()) if p]
+
+
 def find_cases_by_participant_hint(db: Session, hint: str) -> list[Case]:
-    """Все дела, у которых в тегах участника есть пересечение с подсказкой."""
+    """Все дела, у которых полное ФИО участника совпадает с подсказкой.
+
+    Фамилия сама по себе не считается совпадением: тег «Иванов» иначе забирает
+    документы другого человека с той же фамилией.
+    """
+    hint_parts = _participant_fio_parts(hint)
     norm_hint = _norm_hint(hint)
-    if not norm_hint or len(norm_hint) < 3:
+    if len(hint_parts) < 3 or not norm_hint or len(norm_hint) < 8:
         return []
     cases = db.query(Case).all()
     scored: list[tuple[Case, float]] = []
@@ -273,16 +282,14 @@ def find_cases_by_participant_hint(db: Session, hint: str) -> list[Case]:
         score = 0.0
         tags = db.query(CaseTag).filter(CaseTag.case_id == case.id, CaseTag.kind == PARTICIPANT_TAG_KIND).all()
         for t in tags:
+            if len(_participant_fio_parts(t.value)) < 3:
+                continue
             tn = _norm_hint(t.value)
             if not tn:
                 continue
-            if norm_hint in tn or tn in norm_hint:
+            if norm_hint == tn or tn in norm_hint or norm_hint in tn:
                 score += 1.0
-            elif len(norm_hint) >= 5 and any(
-                len(tok) >= 4 and tok in tn for tok in re.findall(r"[а-яё]{4,}", norm_hint)
-            ):
-                score += 0.45
-        if score >= 0.45:
+        if score >= 1.0:
             scored.append((case, score))
     scored.sort(key=lambda x: (-x[1], x[0].id))
     return [c for c, _ in scored]
