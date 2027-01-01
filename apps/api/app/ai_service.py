@@ -20,7 +20,7 @@ import pytesseract
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
-from .case_number import normalize_arbitr_case_number
+from .case_number import arbitr_case_number_lookup_keys, normalize_arbitr_case_number
 from .config import settings
 from .models import Case, CaseEvent, CaseTag, Document, Task
 
@@ -599,6 +599,59 @@ async def llm_parse_delete_case_folder_request(
     return hint or None
 
 
+def _case_number_search_variants(case_number: str) -> list[str]:
+    """Formatted case-number spellings that may appear in a filename or document body."""
+    raw = (case_number or "").strip()
+    if not raw:
+        return []
+    keys = list(arbitr_case_number_lookup_keys(raw))
+    if raw not in keys:
+        keys.append(raw)
+    out: list[str] = []
+    seen: set[str] = set()
+
+    def add(value: str) -> None:
+        v = (value or "").strip()
+        if not v:
+            return
+        marker = v.lower()
+        if marker in seen:
+            return
+        seen.add(marker)
+        out.append(v)
+
+    for key in keys:
+        add(key)
+        if key[:1] in ("A", "a"):
+            add("А" + key[1:])
+            add("а" + key[1:])
+        m = re.match(r"^([AАаa]\d{1,4}-\d{1,7})/(\d{2,4})$", key)
+        if m:
+            add(f"{m.group(1)}-{m.group(2)}")
+            if m.group(1)[:1] in ("A", "a"):
+                add(f"А{m.group(1)[1:]}-{m.group(2)}")
+    return out
+
+
+def case_number_mentioned_in_text(case_number: str, blob: str) -> bool:
+    """True when the formatted case number appears in text, not a punctuation-stripped digit run."""
+    haystack = blob or ""
+    if not haystack.strip():
+        return False
+    for variant in _case_number_search_variants(case_number):
+        if len(re.sub(r"[^0-9A-Za-zА-Яа-я]", "", variant)) < 5:
+            continue
+        pat = re.escape(variant).replace(r"\-", r"\s*-\s*").replace(r"\/", r"\s*/\s*")
+        if re.search(rf"(?<![\w]){pat}(?!\d)", haystack, flags=re.IGNORECASE):
+            return True
+    return False
+
+
+def _is_full_participant_fio(value: str) -> bool:
+    parts = [p for p in re.split(r"\s+", (value or "").strip()) if p]
+    return len(parts) >= 3
+
+
 def match_case(db: Session, filename: str, text: str, preferred_case_id: int | None = None) -> tuple[Case | None, float]:
     if preferred_case_id:
         case = db.query(Case).filter(Case.id == preferred_case_id).first()
@@ -609,36 +662,43 @@ def match_case(db: Session, filename: str, text: str, preferred_case_id: int | N
     if not cases:
         return None, 0.0
 
-    corpus = _normalize(f"{filename}\n{text}")[:30000]
+    blob = f"{filename}\n{text}"
+    numbered: list[Case] = []
     for case in cases:
-        if _normalize(case.case_number) in corpus and len(_normalize(case.case_number)) > 4:
-            return case, 0.95
+        if case_number_mentioned_in_text(case.case_number or "", blob):
+            numbered.append(case)
+    if len(numbered) == 1:
+        return numbered[0], 0.95
+    if len(numbered) > 1:
+        return None, 0.0
 
+    corpus = _normalize(blob)[:30000]
     best: Case | None = None
     best_score = 0.0
     for case in cases:
         score = 0.0
         title_token = _normalize(case.title)
-        court_token = _normalize(case.court_name)
-        if title_token and title_token[:12] in corpus:
+        # Full title only: a 12-character prefix is too common in unrelated filings.
+        if title_token and len(title_token) >= 12 and title_token in corpus:
             score += 0.35
-        if court_token and court_token[:12] in corpus:
-            score += 0.25
         for tag in getattr(case, "tags", []):
             tag_token = _normalize(tag.value)
             if not tag_token or len(tag_token) < 3:
                 continue
-            if tag_token in corpus:
-                if tag.kind == "participant":
+            if tag.kind == "participant":
+                # Surname-only tags are auto-learned and collide across different people.
+                if not _is_full_participant_fio(tag.value):
+                    continue
+                if tag_token in corpus:
                     score += 0.72
-                elif tag.kind == "alias":
+            elif tag.kind == "alias":
+                if tag_token in corpus:
                     score += 0.7
-                else:
-                    score += 0.45
         if score > best_score:
             best_score = score
             best = case
-    if best and best_score >= 0.45:
+    # Keyword tags such as «договор» and court-name overlap are not distinctive enough to file.
+    if best and best_score >= 0.70:
         return best, max(0.6, best_score)
     return None, 0.0
 
