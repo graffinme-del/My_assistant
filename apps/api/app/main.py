@@ -2099,6 +2099,27 @@ def handle_delete_documents_chat(
                 + cyr_hint,
                 fallback_case,
             )
+        # Phrase search is substring-based and global. A short hint such as
+        # «договор» matches unrelated files across folders; hard-delete would
+        # unlink those PDFs. Only a unique hit is safe to remove immediately.
+        if len(docs) > 1:
+            preview = docs[:20]
+            lines = [
+                f"По фразе «{hints[0]}» нашлось документов: {len(docs)}. "
+                "Чтобы не удалить лишнее, файлы не трогал.",
+                "Уточните номера и напишите, например: удали документы "
+                + " ".join(str(d.id) for d in preview[:5])
+                + ".",
+                "Совпадения:",
+            ]
+            for d in preview:
+                c = db.query(Case).filter(Case.id == d.case_id).first()
+                folder = f"«{c.title}» ({c.case_number})" if c else f"дело #{d.case_id}"
+                lines.append(f"• [{d.id}] {d.filename} — {folder}")
+            if len(docs) > 20:
+                lines.append(f"… и ещё {len(docs) - 20}.")
+            case_reply = db.query(Case).filter(Case.id == docs[0].case_id).first() or fallback_case
+            return "\n".join(lines), case_reply
         removed = delete_documents_hard(db, docs)
         case_reply = db.query(Case).filter(Case.id == docs[0].case_id).first() or fallback_case
         return (
@@ -2122,7 +2143,8 @@ def handle_delete_documents_chat(
         "• по номерам: удали документы 214 287;\n"
         "• всё по делу: удали все документы дела А53-13969/2026 или удали все документы по делу Банкротство Эмиль;\n"
         "• всё в открытой папке: удали все документы в этой папке;\n"
-        "• по ФИО/фразе в PDF: удали все документы по Вартанов Эмиль Валерьевич;\n"
+        "• по ФИО/фразе в PDF: удали все документы по Вартанов Эмиль Валерьевич "
+        "(если совпадений несколько — сначала покажу список, удаление только по номерам);\n"
         "• после поиска: удали этот документ и папку, где он лежит.",
         fallback_case,
     )
